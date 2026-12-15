@@ -1,8 +1,17 @@
 # relaycw
 
-`relaycw` measures how the rest of a transformer responds when one component is perturbed. The first supported component is one attention head in a GPT-NeoX (Pythia) model.
+[![ci](https://github.com/mohamed-bal/relay-counterweight/actions/workflows/ci.yml/badge.svg)](https://github.com/mohamed-bal/relay-counterweight/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+![precision](https://img.shields.io/badge/measurement-fp32%20%C2%B7%20eager%20attention-lightgrey.svg)
 
-The question it answers: when a head's output is pushed toward its mean, do the downstream layers pass the change on (relay) or push back against it (counterweight)?
+`relaycw` measures how the rest of a transformer responds when one component is perturbed. The first supported component is one attention head in a GPT-NeoX (Pythia) model; adapters for GPT-2, Llama, Mistral, Qwen2 and Gemma are included.
+
+The question it answers: when a head's output is pushed toward its mean, do the downstream layers pass the change on (**relay**) or push back against it (**counterweight**)?
+
+It is the instrument behind the paper *Relay or Counterweight? Downstream Responses to Hidden-Unit and Attention-Head Ablation* ([mohamed-bal/relay-or-counterweight-paper](https://github.com/mohamed-bal/relay-or-counterweight-paper)), packaged as a library and checked against the research scripts it was extracted from.
+
+<p align="center"><img src="docs/figures/passes.png" width="860" alt="The four forward passes: y_clean, y_frozen, y_ln and y_full, with d, r_LN and r_blocks as the differences between consecutive passes"></p>
 
 ## What it measures
 
@@ -58,6 +67,67 @@ The specificity is `S = rho(head) − rho(control)`, averaged over draws (`relay
 - **Calibration** (`relaycw.calibration`): constructed relay, counterweight and null networks must give `rho = +1`, `−1` and `0` at α ∈ {0.25, 0.5, 0.75, 1}.
 - `relaycw.stat_gate` and `relaycw.null_gate` are also available.
 
+## Calibration
+
+Before any model is measured, the readout is run on three small networks built so that the answer is known: a relay (`r = d`), a counterweight (`r = −d`) and a network in which nothing reads the perturbed unit (`r = 0`). The figure uses the exact α → 0 limit from `relaycw.derivative.calibration_tangents` on 30,000 inputs; `relaycw.calibration` runs the same check at α ∈ {0.25, 0.5, 0.75, 1}, and the test suite requires both to pass.
+
+<p align="center"><img src="docs/figures/calibration.png" width="860" alt="Scatter of r against d for the constructed relay (rho +1), counterweight (rho -1) and null (rho 0) networks"></p>
+
+| network | ρ = corr(d, r) |
+|---|---|
+| relay | +1.000 (0.99999987) |
+| counterweight | −1.000 |
+| null | 0 exactly |
+
+## Example: one head of Pythia-160m
+
+Pythia-160m at step 143000, IOI task, 288 evaluation examples. `select_heads` ranks the heads by their frozen damage `E[d²]` on a separate selection batch; the figures use the first one, **L8H10**.
+
+<p align="center"><img src="docs/figures/pythia_head.png" width="860" alt="Left: per-example r_LN and r_blocks against d for head L8H10 at alpha 1. Right: slope of r on d against the dose for r_LN, r_blocks and the total r"></p>
+
+At α = 1 the response opposes the direct effect: ρ = −0.74 and `c_dr` = −1.04. Almost all of it comes from the later blocks (ρ_blocks = −0.74, `c_dr_blocks` = −1.041); the final LayerNorm adds little (ρ_LN = −0.11, `c_dr_ln` = −0.002). The total effect `d + r` keeps 18% of the energy of the direct effect (κ = 0.82). The slope b(α) goes from −0.64 at α = 0.03 to −0.79 at α = 1 (Λ = b(0.03) / b(1) = 0.81), so the opposition is already there for small perturbations, not only at full ablation.
+
+<p align="center"><img src="docs/figures/pythia_attribution.png" width="860" alt="Bar chart of the share of c_dr_blocks carried by each later component of Pythia-160m for head L8H10"></p>
+
+`relaycw.attribution` releases the later components one at a time, first downstream write first. The six parts sum to `c_dr_blocks` to within 2e-9, and the all-clamped pass matches `y_ln` to 4.3e-6 (gate: 1e-5). The attention of layer 9 carries about half of the opposition (−0.50 of −1.04) and the MLP of layer 11 about a quarter (−0.27). Telescoping parts depend on that order; [`docs/attribution.md`](docs/attribution.md) describes the order-free summaries.
+
+**Cross-check.** The same head was measured in the paper's run R17 on an AMD GPU in fp32 (`results/round17_pythia_v2.jsonl` in the paper repository): ρ = −0.7377, ρ_LN = −0.1111, `c_dr` = −1.0429. The library on CPU gives −0.7378, −0.1111 and −1.0429.
+
+**One head, not a rule.** Another IOI head selected in the same R17 run, L10H7, is a relay (ρ = +0.62). Which heads relay and which push back, across model sizes and training, is what the paper studies.
+
+## Checked against the research code
+
+The equivalence tests import the original research scripts read-only and compare the arrays and summaries the library produces with theirs. Largest absolute differences from the full run with real checkpoints (`pytest --runslow`, Windows, Python 3.12.10, torch 2.15.0, transformers 5.21.0, CPU, 15 December 2026):
+
+| comparison | largest difference |
+|---|---|
+| R12 calibration ρ | 0 |
+| R17 (α = 1, tiny models): `d`, `r_ln`, `y_clean` | 0 |
+| R17 (α = 1, tiny models): `r`, `ρ`, `κ` | 2.6e-6, 2.9e-7, 4.8e-6 |
+| R18 dose sweep, every dose and array | 0 |
+| R18c random controls, every kind | ≤ 7.2e-7 |
+| Pythia-160m, R18 arrays and summaries, every dose | 0 |
+| Pythia-160m, R17 at α = 1: `d`, `r_ln`, `y_clean` | 0 |
+| Pythia-160m, R17 at α = 1: `ρ` | 5.7e-5, the same as the difference between the two research scripts themselves |
+| bookkeeping gate, Pythia-160m | 4.3e-6 (gate: 1e-3 on Pythia, 1e-5 on tiny models) |
+| attribution: telescoping parts vs `r_blocks` | 0 |
+
+The tests that use the research scripts need them on disk: they are in `frozen/experiments/` of the paper repository, and `RELAYCW_SOURCE` must point at that folder. Without it these tests are skipped, so the CI run covers the library on tiny random models only.
+
+### Other model families
+
+Each family is checked on the smallest public checkpoint: the hooked model must give the same logits as the plain model (`torch.equal`), and the frozen final norm must match the live norm when the statistics are not changed.
+
+| family | checkpoint | frozen-norm parity, relative |
+|---|---|---|
+| GPT-2 | `openai-community/gpt2` | 6.7e-8 |
+| Llama | `HuggingFaceTB/SmolLM2-135M` | 0 |
+| Mistral | `hf-internal-testing/tiny-random-MistralForCausalLM` | 0 |
+| Qwen2 | `Qwen/Qwen2.5-0.5B` | 0 |
+| Gemma | `fxmarty/tiny-random-GemmaForCausalLM` | 0 |
+
+Details and tolerances: [`docs/families.md`](docs/families.md).
+
 ## Modules
 
 | module | what it adds | documentation |
@@ -78,7 +148,9 @@ Measurement runs in **fp32 with eager attention only**. bf16 and fp16 change Pyt
 
     pip install -e .[dev]
 
-Dependencies: `torch`, `numpy`, `transformers`. Development: `pytest`, `ruff`.
+Dependencies: `torch`, `numpy`, `transformers`. Development: `pytest`, `ruff`. Figures: `matplotlib` (`pip install -e .[figures]`).
+
+Exact versions used for the runs above: [`requirements/lock-cpu.txt`](requirements/lock-cpu.txt).
 
 ## Usage on a tiny random model (no download)
 
@@ -134,6 +206,16 @@ print(res.head, rc.summarize_doses(res.passes)["doses"][1.0])
 The equivalence tests import the original research scripts read-only and compare the library with them. The scripts are in `frozen/experiments/` of the paper repository ([mohamed-bal/relay-or-counterweight-paper](https://github.com/mohamed-bal/relay-or-counterweight-paper)); point `RELAYCW_SOURCE` at that folder. Without it the equivalence tests are skipped.
 
 See `docs/` for the mapping from each public function to its source and for the API.
+
+## Figures
+
+The figures in this README are drawn by [`scripts/readme_figures.py`](scripts/readme_figures.py) from the library itself, and the numbers they show are written to `docs/figures/figures.json`:
+
+    pip install -e .[figures]
+    python scripts/readme_figures.py                  # the four passes and the calibration (no download)
+    python scripts/readme_figures.py pythia           # one Pythia-160m head on CPU (needs the model in the cache)
+
+The `pythia` part loads `EleutherAI/pythia-160m` (step 143000) and the `EleutherAI/pythia-70m` tokenizer through `transformers`, from the cache under `HF_HOME`; set `HF_HUB_OFFLINE=1` to forbid downloads. The Pythia figures in this README were drawn on Windows, CPU, torch 2.15.0, transformers 5.21.0.
 
 ## License
 
