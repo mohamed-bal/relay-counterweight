@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "relaycw"
+version = "0.1.0"
+description = "Relay/counterweight instrument: direct effect versus downstream response of a perturbed component in a transformer"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mohamed Abdessalem Bal" }]
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "transformers",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-p no:cacheprovider"
+markers = [
+    "slow: loads a real checkpoint (Pythia or a family model) from the local cache; run with --runslow",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = [".devtools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
